@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmark Speech-to-Text navigateur</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --ink: #1d2330; --muted: #6b7280; --line: #e3e6eb;
+    --accent: #2f6fde; --ok: #1f8a4c; --warn: #b7791f; --bad: #c53030; --interim: #9aa3b2;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #12151b; --card: #1b2029; --ink: #e8ebf0; --muted: #9aa3b2; --line: #2b3240; --interim: #6b7486; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 0 0 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  p.lead { color: var(--muted); margin: 0 0 20px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  select, input[type=text], textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); font: inherit; }
+  textarea { min-height: 70px; resize: vertical; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  .row > * { flex: 1; min-width: 140px; }
+  .check { display: flex; align-items: center; gap: 6px; font-size: 14px; color: var(--ink); margin: 8px 0 0; }
+  .check input { margin: 0; }
+  button { font: inherit; padding: 9px 16px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.stop { background: var(--bad); border-color: var(--bad); color: #fff; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .compat { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 14px; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+  .pill.ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+  .pill.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
+  .pill.warn { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn); }
+  .notice { border-left: 3px solid var(--warn); padding: 8px 12px; background: color-mix(in srgb, var(--warn) 8%, transparent); border-radius: 4px; font-size: 14px; margin-top: 12px; }
+  .notice.hidden { display: none; }
+  #transcript { min-height: 120px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); white-space: pre-wrap; font-size: 16px; }
+  #transcript .interim { color: var(--interim); font-style: italic; }
+  .status { font-size: 13px; color: var(--muted); margin-top: 8px; min-height: 20px; }
+  .meter { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 10px; }
+  .meter > div { height: 100%; width: 0; background: var(--ok); transition: width 60ms linear; }
+  .metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
+  .metric { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+  .metric .k { font-size: 12px; color: var(--muted); }
+  .metric .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  td.txt { max-width: 280px; }
+  #log { font: 12px/1.4 ui-monospace, Menlo, monospace; max-height: 200px; overflow: auto; background: var(--bg); padding: 8px; border-radius: 6px; border: 1px solid var(--line); white-space: pre-wrap; }
+  .engine-opts.hidden { display: none; }
+  .muted { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Benchmark Speech-to-Text dans le navigateur</h1>
+  <p class="lead">Compare l'API native <code>SpeechRecognition</code> (Web Speech API) et un modèle Whisper exécuté localement dans le navigateur, avec latences, WER et export des runs.</p>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Compatibilité détectée</h2>
+      <div class="compat" id="compat"></div>
+      <div class="notice hidden" id="firefoxNotice">
+        <strong>Firefox :</strong> l'API native de reconnaissance vocale n'est pas activée dans les versions stables.
+        Elle existe derrière <code>media.webspeech.recognition.enable</code> et <code>media.webspeech.recognition.force_enable</code> dans <code>about:config</code> (surtout utile sur Nightly).
+        Le moteur <strong>Whisper (local)</strong> fonctionne, lui, sur Firefox et Chrome.
+      </div>
+      <div class="notice hidden" id="secureNotice">
+        La page n'est pas servie dans un contexte sécurisé (HTTPS ou localhost) : l'accès au micro sera refusé.
+        Lancez par exemple <code>python3 -m http.server 8000</code> dans ce dossier puis ouvrez <code>http://localhost:8000</code>.
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Réglages</h2>
+      <div class="row">
+        <div>
+          <label for="engine">Moteur</label>
+          <select id="engine">
+            <option value="native">Natif navigateur (Web Speech API)</option>
+            <option value="whisper">Whisper local (transformers.js)</option>
+          </select>
+        </div>
+        <div>
+          <label for="lang">Langue</label>
+          <select id="lang">
+            <option value="fr-FR" selected>Français (fr-FR)</option>
+            <option value="en-US">English (en-US)</option>
+            <option value="en-GB">English (en-GB)</option>
+            <option value="es-ES">Español (es-ES)</option>
+            <option value="de-DE">Deutsch (de-DE)</option>
+            <option value="it-IT">Italiano (it-IT)</option>
+            <option value="nl-NL">Nederlands (nl-NL)</option>
+            <option value="pt-PT">Português (pt-PT)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="engine-opts" id="nativeOpts">
+        <label class="check"><input type="checkbox" id="interim" checked> Résultats intermédiaires (interimResults)</label>
+        <label class="check"><input type="checkbox" id="continuous" checked> Mode continu (continuous)</label>
+        <label class="check"><input type="checkbox" id="ondevice"> Reconnaissance sur l'appareil (processLocally, Chrome récent)</label>
+        <div class="row" style="margin-top:8px">
+          <button id="checkOnDevice" type="button">Vérifier / installer le modèle local</button>
+        </div>
+        <div class="muted" id="ondeviceStatus" style="margin-top:6px"></div>
+      </div>
+
+      <div class="engine-opts hidden" id="whisperOpts">
+        <div class="row">
+          <div>
+            <label for="model">Modèle</label>
+            <select id="model">
+              <option value="onnx-community/whisper-tiny">whisper-tiny (~40 Mo)</option>
+              <option value="onnx-community/whisper-base" selected>whisper-base (~80 Mo)</option>
+              <option value="onnx-community/whisper-small">whisper-small (~250 Mo)</option>
+            </select>
+          </div>
+          <div>
+            <label for="device">Backend</label>
+            <select id="device">
+              <option value="auto" selected>Auto (WebGPU si dispo)</option>
+              <option value="webgpu">WebGPU</option>
+              <option value="wasm">WASM (CPU)</option>
+            </select>
+          </div>
+        </div>
+        <div class="muted" style="margin-top:6px">Le modèle est téléchargé depuis Hugging Face au premier usage puis mis en cache par le navigateur. La transcription démarre à l'arrêt de l'enregistrement.</div>
+      </div>
+    </section>
+  </div>
+
+  <section class="card">
+    <h2>Enregistrement</h2>
+    <label for="reference">Texte de référence (optionnel, pour calculer le WER)</label>
+    <textarea id="reference" placeholder="Ex. : Je pointe mon arrivée à neuf heures et ma pause déjeuner commence à midi et demi."></textarea>
+    <div class="row" style="margin-top:12px; flex: none">
+      <button class="primary" id="start" style="flex:none">● Démarrer</button>
+      <button class="stop" id="stop" style="flex:none" disabled>■ Arrêter</button>
+      <button id="clear" style="flex:none">Effacer</button>
+    </div>
+    <div class="meter"><div id="level"></div></div>
+    <div class="status" id="status">Prêt.</div>
+    <label>Transcription</label>
+    <div id="transcript"></div>
+    <div class="metrics" id="metrics"></div>
+  </section>
+
+  <section class="card">
+    <div class="row" style="justify-content: space-between">
+      <h2 style="margin:0; flex:none">Historique des runs</h2>
+      <div style="flex:none; display:flex; gap:8px">
+        <button id="exportCsv">Exporter CSV</button>
+        <button id="exportJson">Exporter JSON</button>
+        <button id="clearRuns">Vider</button>
+      </div>
+    </div>
+    <div style="overflow-x:auto; margin-top:12px">
+      <table>
+        <thead><tr>
+          <th>#</th><th>Navigateur</th><th>Moteur</th><th>Langue</th><th>Durée audio</th>
+          <th>1er résultat</th><th>Latence finale</th><th>Confiance</th><th>Mots</th><th>WER</th><th>Transcription</th>
+        </tr></thead>
+        <tbody id="runs"></tbody>
+      </table>
+    </div>
+    <p class="muted">« 1er résultat » : délai entre le début de la parole détectée (ou le démarrage) et le premier texte affiché. « Latence finale » : délai entre la fin de l'enregistrement (fin de parole pour le natif) et la transcription finale.</p>
+  </section>
+
+  <section class="card">
+    <h2>Journal d'événements</h2>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const ua = navigator.userAgent;
+const browser = /Firefox\//.test(ua) ? 'Firefox ' + (ua.match(/Firefox\/([\d.]+)/) || [])[1]
+  : /Edg\//.test(ua) ? 'Edge ' + (ua.match(/Edg\/([\d.]+)/) || [])[1]
+  : /Chrome\//.test(ua) ? 'Chrome ' + (ua.match(/Chrome\/([\d.]+)/) || [])[1]
+  : /Safari\//.test(ua) ? 'Safari ' + (ua.match(/Version\/([\d.]+)/) || [])[1]
+  : 'Inconnu';
+const isFirefox = /Firefox\//.test(ua);
+
+// ---------- Journal ----------
+let t0 = performance.now();
+function log(msg) {
+  const t = ((performance.now() - t0) / 1000).toFixed(3).padStart(8);
+  $('log').textContent += `[${t}s] ${msg}\n`;
+  $('log').scrollTop = $('log').scrollHeight;
+}
+const setStatus = (s) => { $('status').textContent = s; };
+
+// ---------- Compatibilité ----------
+function pill(ok, txtOk = 'Oui', txtKo = 'Non', warn = false) {
+  return `<span class="pill ${ok ? 'ok' : warn ? 'warn' : 'bad'}">${ok ? txtOk : txtKo}</span>`;
+}
+function renderCompat() {
+  const hasProcessLocally = !!SR && ('processLocally' in SR.prototype || typeof SR.available === 'function');
+  const hasLegacyOnDevice = !!SR && typeof SR.availableOnDevice === 'function';
+  const rows = [
+    ['Navigateur', browser],
+    ['Contexte sécurisé', pill(window.isSecureContext)],
+    ['SpeechRecognition', SR ? pill(true, window.SpeechRecognition ? 'Oui (standard)' : 'Oui (webkit)') : pill(false)],
+    ['Reco sur l\'appareil', pill(hasProcessLocally || hasLegacyOnDevice, hasProcessLocally ? 'Oui (processLocally)' : 'Oui (legacy)', 'Non', true)],
+    ['getUserMedia', pill(!!navigator.mediaDevices?.getUserMedia)],
+    ['MediaRecorder', pill(typeof MediaRecorder !== 'undefined')],
+    ['WebGPU (Whisper)', pill(!!navigator.gpu, 'Oui', 'Non → WASM', true)],
+  ];
+  $('compat').innerHTML = rows.map(([k, v]) => `<div class="muted">${k}</div><div>${v}</div>`).join('');
+  if (isFirefox && !SR) $('firefoxNotice').classList.remove('hidden');
+  if (!window.isSecureContext) $('secureNotice').classList.remove('hidden');
+  if (!SR) { $('engine').value = 'whisper'; $('engine').querySelector('[value=native]').textContent += ' — non dispo ici'; onEngineChange(); }
+}
+
+function onEngineChange() {
+  const e = $('engine').value;
+  $('nativeOpts').classList.toggle('hidden', e !== 'native');
+  $('whisperOpts').classList.toggle('hidden', e !== 'whisper');
+}
+$('engine').addEventListener('change', onEngineChange);
+
+// ---------- Métriques ----------
+function normalize(s) {
+  return s.toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim();
+}
+function wer(ref, hyp) {
+  const r = normalize(ref).split(' ').filter(Boolean);
+  const h = normalize(hyp).split(' ').filter(Boolean);
+  if (!r.length) return null;
+  const d = Array.from({ length: r.length + 1 }, (_, i) => [i, ...Array(h.length).fill(0)]);
+  for (let j = 1; j <= h.length; j++) d[0][j] = j;
+  for (let i = 1; i <= r.length; i++)
+    for (let j = 1; j <= h.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (r[i - 1] === h[j - 1] ? 0 : 1));
+  return d[r.length][h.length] / r.length;
+}
+const fmtMs = (ms) => ms == null ? '—' : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`;
+const fmtPct = (x) => x == null ? '—' : `${(x * 100).toFixed(1)} %`;
+
+function renderMetrics(m) {
+  const items = [
+    ['Moteur', m.engineLabel],
+    ['Démarrage → audio', fmtMs(m.audioStartMs)],
+    ['1er résultat', fmtMs(m.firstResultMs)],
+    ['Latence finale', fmtMs(m.finalLatencyMs)],
+    ['Durée audio', fmtMs(m.audioDurationMs)],
+    ['Confiance moy.', m.confidence == null ? '—' : m.confidence.toFixed(2)],
+    ['Mots', m.words ?? '—'],
+    ['WER', fmtPct(m.wer)],
+  ];
+  if (m.loadMs != null) items.splice(1, 0, ['Chargement modèle', fmtMs(m.loadMs)]);
+  if (m.rtf != null) items.push(['RTF (calcul/audio)', m.rtf.toFixed(2)]);
+  $('metrics').innerHTML = items.map(([k, v]) => `<div class="metric"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+}
+
+// ---------- Runs ----------
+const runs = JSON.parse(localStorage.getItem('stt-bench-runs') || '[]');
+function saveRuns() { localStorage.setItem('stt-bench-runs', JSON.stringify(runs)); renderRuns(); }
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function renderRuns() {
+  $('runs').innerHTML = runs.map((r, i) => `<tr>
+    <td>${i + 1}</td><td>${esc(r.browser)}</td><td>${esc(r.engineLabel)}</td><td>${r.lang}</td>
+    <td>${fmtMs(r.audioDurationMs)}</td><td>${fmtMs(r.firstResultMs)}</td><td>${fmtMs(r.finalLatencyMs)}</td>
+    <td>${r.confidence == null ? '—' : r.confidence.toFixed(2)}</td><td>${r.words}</td><td>${fmtPct(r.wer)}</td>
+    <td class="txt">${esc(r.text)}</td></tr>`).join('') || '<tr><td colspan="11" class="muted">Aucun run pour l\'instant.</td></tr>';
+}
+function finishRun(m) {
+  const ref = $('reference').value.trim();
+  m.words = normalize(m.text).split(' ').filter(Boolean).length;
+  m.wer = ref ? wer(ref, m.text) : null;
+  m.browser = browser;
+  m.date = new Date().toISOString();
+  m.reference = ref || null;
+  renderMetrics(m);
+  runs.push(m);
+  saveRuns();
+}
+function download(name, content, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type }));
+  a.download = name; a.click(); URL.revokeObjectURL(a.href);
+}
+$('exportJson').onclick = () => download('stt-benchmark.json', JSON.stringify(runs, null, 2), 'application/json');
+$('exportCsv').onclick = () => {
+  const cols = ['date', 'browser', 'engineLabel', 'lang', 'audioDurationMs', 'audioStartMs', 'firstResultMs', 'finalLatencyMs', 'loadMs', 'rtf', 'confidence', 'words', 'wer', 'text', 'reference'];
+  const q = (v) => v == null ? '' : /[",\n;]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v);
+  download('stt-benchmark.csv', [cols.join(','), ...runs.map((r) => cols.map((c) => q(r[c])).join(','))].join('\n'), 'text/csv');
+};
+$('clearRuns').onclick = () => { if (confirm('Vider l\'historique des runs ?')) { runs.length = 0; saveRuns(); } };
+$('clear').onclick = () => { $('transcript').innerHTML = ''; $('metrics').innerHTML = ''; $('log').textContent = ''; };
+
+// ---------- Niveau micro ----------
+let meterStream = null, meterCtx = null, meterRaf = null;
+async function startMeter(stream) {
+  meterCtx = new AudioContext();
+  const an = meterCtx.createAnalyser(); an.fftSize = 512;
+  meterCtx.createMediaStreamSource(stream).connect(an);
+  const buf = new Uint8Array(an.fftSize);
+  const tick = () => {
+    an.getByteTimeDomainData(buf);
+    let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+    $('level').style.width = Math.min(100, (peak / 128) * 160) + '%';
+    meterRaf = requestAnimationFrame(tick);
+  };
+  tick();
+}
+function stopMeter() {
+  cancelAnimationFrame(meterRaf); $('level').style.width = '0';
+  meterCtx?.close(); meterCtx = null;
+  meterStream?.getTracks().forEach((t) => t.stop()); meterStream = null;
+}
+
+function setRecording(on) {
+  $('start').disabled = on; $('stop').disabled = !on;
+  $('engine').disabled = on; $('lang').disabled = on;
+}
+
+// ---------- Moteur natif ----------
+let rec = null, native = null;
+
+function onDeviceOpts(lang) { return { langs: [lang], processLocally: true }; }
+
+$('checkOnDevice').onclick = async () => {
+  const lang = $('lang').value, out = $('ondeviceStatus');
+  if (!SR) { out.textContent = 'SpeechRecognition indisponible.'; return; }
+  try {
+    if (typeof SR.available === 'function') {
+      let st = await SR.available(onDeviceOpts(lang));
+      out.textContent = `Statut ${lang} : ${st}`; log(`SR.available(${lang}) → ${st}`);
+      if (st === 'downloadable' || st === 'downloading') {
+        out.textContent += ' — installation en cours…';
+        const ok = await SR.install(onDeviceOpts(lang));
+        st = await SR.available(onDeviceOpts(lang));
+        out.textContent = `Installation ${ok ? 'réussie' : 'échouée'} — statut : ${st}`; log(`SR.install → ${ok}, statut ${st}`);
+      }
+    } else if (typeof SR.availableOnDevice === 'function') {
+      let st = await SR.availableOnDevice(lang);
+      out.textContent = `Statut ${lang} (API legacy) : ${st}`;
+      if (st === 'downloadable' || st === 'after-download') {
+        const ok = await SR.installOnDevice(lang);
+        out.textContent = `Installation (legacy) ${ok ? 'réussie' : 'échouée'}`;
+      }
+    } else {
+      out.textContent = 'Ce navigateur n\'expose pas la reconnaissance sur l\'appareil.';
+    }
+  } catch (e) { out.textContent = 'Erreur : ' + e.message; log('on-device error: ' + e); }
+};
+
+async function startNative() {
+  if (!SR) { setStatus('SpeechRecognition non supportée par ce navigateur.'); return; }
+  const lang = $('lang').value;
+  const ondevice = $('ondevice').checked;
+  rec = new SR();
+  rec.lang = lang;
+  rec.interimResults = $('interim').checked;
+  rec.continuous = $('continuous').checked;
+  rec.maxAlternatives = 1;
+  if (ondevice) {
+    if ('processLocally' in rec) rec.processLocally = true;
+    else if ('mode' in rec) rec.mode = 'ondevice-only';
+    else log('Reconnaissance sur l\'appareil non supportée, mode serveur utilisé.');
+  }
+  native = {
+    engineLabel: `Natif${ondevice ? ' (on-device)' : ''}${window.SpeechRecognition ? '' : ' webkit'}`,
+    lang, start: performance.now(), audioStart: null, speechStart: null, speechEnd: null, stopAt: null,
+    firstResult: null, lastFinal: null, finals: [], confidences: [], audioEnd: null,
+  };
+  const n = native;
+  const rel = () => Math.round(performance.now() - n.start);
+
+  rec.onstart = () => log(`start (+${rel()} ms)`);
+  rec.onaudiostart = () => { n.audioStart = performance.now(); log(`audiostart (+${rel()} ms)`); setStatus('Écoute… parlez.'); };
+  rec.onsoundstart = () => log(`soundstart (+${rel()} ms)`);
+  rec.onspeechstart = () => { n.speechStart ??= performance.now(); log(`speechstart (+${rel()} ms)`); };
+  rec.onspeechend = () => { n.speechEnd = performance.now(); log(`speechend (+${rel()} ms)`); };
+  rec.onaudioend = () => { n.audioEnd = performance.now(); log(`audioend (+${rel()} ms)`); };
+  rec.onnomatch = () => log('nomatch');
+  rec.onresult = (ev) => {
+    const now = performance.now();
+    n.firstResult ??= now;
+    let interim = '';
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const r = ev.results[i];
+      if (r.isFinal) {
+        n.finals.push(r[0].transcript.trim());
+        if (r[0].confidence > 0) n.confidences.push(r[0].confidence);
+        n.lastFinal = now;
+        log(`final (+${rel()} ms) conf=${r[0].confidence?.toFixed(2)} "${r[0].transcript.trim()}"`);
+      } else interim += r[0].transcript;
+    }
+    $('transcript').innerHTML = esc(n.finals.join(' ')) + (interim ? ` <span class="interim">${esc(interim)}</span>` : '');
+  };
+  rec.onerror = (ev) => { log(`error: ${ev.error} ${ev.message || ''}`); setStatus(`Erreur : ${ev.error}${ev.error === 'not-allowed' ? ' (micro refusé)' : ev.error === 'network' ? ' (service de reconnaissance injoignable)' : ev.error === 'language-not-supported' ? ' (langue non supportée / modèle local absent)' : ''}`); };
+  rec.onend = () => {
+    log(`end (+${rel()} ms)`);
+    stopMeter(); setRecording(false);
+    const endRef = n.speechEnd ?? n.stopAt ?? n.audioEnd;
+    const beginRef = n.speechStart ?? n.audioStart ?? n.start;
+    const m = {
+      engine: 'native', engineLabel: n.engineLabel, lang: n.lang,
+      text: n.finals.join(' '),
+      audioStartMs: n.audioStart ? n.audioStart - n.start : null,
+      firstResultMs: n.firstResult ? n.firstResult - beginRef : null,
+      finalLatencyMs: n.lastFinal && endRef ? Math.max(0, n.lastFinal - endRef) : null,
+      audioDurationMs: n.audioStart ? (n.audioEnd ?? performance.now()) - n.audioStart : null,
+      confidence: n.confidences.length ? n.confidences.reduce((a, b) => a + b, 0) / n.confidences.length : null,
+    };
+    if (!m.text) { setStatus('Terminé — aucun texte reconnu.'); renderMetrics({ ...m, words: 0 }); return; }
+    setStatus('Terminé.');
+    finishRun(m);
+  };
+
+  try {
+    // Flux séparé uniquement pour le vu-mètre (SpeechRecognition ouvre son propre micro)
+    meterStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    startMeter(meterStream);
+  } catch (e) { log('vu-mètre indisponible: ' + e.message); }
+  setRecording(true);
+  setStatus('Démarrage…');
+  rec.start();
+}
+function stopNative() {
+  if (!rec) return;
+  native.stopAt = performance.now();
+  setStatus('Finalisation…');
+  rec.stop();
+}
+
+// ---------- Moteur Whisper (transformers.js) ----------
+let asr = null, asrKey = null, mediaRec = null, whisperRun = null;
+const WHISPER_LANG = { fr: 'french', en: 'english', es: 'spanish', de: 'german', it: 'italian', nl: 'dutch', pt: 'portuguese' };
+
+async function loadWhisper() {
+  const model = $('model').value;
+  let device = $('device').value;
+  if (device === 'auto') device = navigator.gpu ? 'webgpu' : 'wasm';
+  const key = model + '|' + device;
+  if (asr && asrKey === key) return { loadMs: 0, device };
+  setStatus(`Chargement de ${model} (${device})…`);
+  const t = performance.now();
+  const { pipeline } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.1');
+  let lastPct = -1;
+  asr = await pipeline('automatic-speech-recognition', model, {
+    device,
+    dtype: device === 'webgpu' ? { encoder_model: 'fp32', decoder_model_merged: 'q4' } : 'q8',
+    progress_callback: (p) => {
+      if (p.status === 'progress' && p.total) {
+        const pct = Math.round(p.progress);
+        if (pct !== lastPct && pct % 10 === 0) { lastPct = pct; setStatus(`Téléchargement ${p.file} : ${pct} %`); }
+      }
+    },
+  });
+  asrKey = key;
+  const loadMs = performance.now() - t;
+  log(`Whisper chargé (${model}, ${device}) en ${Math.round(loadMs)} ms`);
+  return { loadMs, device };
+}
+
+async function startWhisper() {
+  let info;
+  try { info = await loadWhisper(); }
+  catch (e) {
+    log('Erreur chargement Whisper: ' + e); setStatus('Échec du chargement du modèle : ' + e.message);
+    if ($('device').value !== 'wasm') setStatus('Échec du chargement (essayez le backend WASM) : ' + e.message);
+    return;
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  meterStream = stream; startMeter(stream);
+  const chunks = [];
+  mediaRec = new MediaRecorder(stream);
+  whisperRun = { start: performance.now(), lang: $('lang').value, ...info };
+  mediaRec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  mediaRec.onstart = () => { whisperRun.audioStart = performance.now(); log('enregistrement démarré'); setStatus('Enregistrement… parlez puis cliquez sur Arrêter.'); };
+  mediaRec.onstop = async () => {
+    const w = whisperRun;
+    w.stopAt = performance.now();
+    stopMeter(); setRecording(false);
+    setStatus('Transcription en cours…');
+    try {
+      const blob = new Blob(chunks, { type: mediaRec.mimeType });
+      const ctx = new AudioContext({ sampleRate: 16000 });
+      const audioBuf = await ctx.decodeAudioData(await blob.arrayBuffer());
+      const audio = audioBuf.getChannelData(0);
+      ctx.close();
+      const audioDurationMs = audioBuf.duration * 1000;
+      log(`audio: ${audioBuf.duration.toFixed(2)} s, ${audio.length} échantillons @16 kHz`);
+      const tInf = performance.now();
+      const out = await asr(audio, {
+        language: WHISPER_LANG[w.lang.slice(0, 2)] || null,
+        task: 'transcribe',
+        chunk_length_s: 30, stride_length_s: 5,
+      });
+      const done = performance.now();
+      const text = (out.text || '').trim();
+      $('transcript').textContent = text;
+      log(`inférence: ${Math.round(done - tInf)} ms → "${text}"`);
+      setStatus('Terminé.');
+      finishRun({
+        engine: 'whisper', engineLabel: `Whisper ${$('model').value.split('-').pop()} (${w.device})`, lang: w.lang, text,
+        audioStartMs: w.audioStart - w.start,
+        firstResultMs: done - w.audioStart,
+        finalLatencyMs: done - w.stopAt,
+        audioDurationMs, loadMs: w.loadMs, rtf: (done - tInf) / audioDurationMs,
+        confidence: null,
+      });
+    } catch (e) { log('Erreur transcription: ' + e); setStatus('Erreur de transcription : ' + e.message); }
+  };
+  setRecording(true);
+  mediaRec.start();
+}
+function stopWhisper() { if (mediaRec?.state === 'recording') mediaRec.stop(); }
+
+// ---------- Boutons ----------
+$('start').onclick = async () => {
+  t0 = performance.now();
+  $('transcript').innerHTML = ''; $('metrics').innerHTML = '';
+  try {
+    if ($('engine').value === 'native') await startNative();
+    else await startWhisper();
+  } catch (e) { log('Erreur: ' + e); setStatus('Erreur : ' + e.message); stopMeter(); setRecording(false); }
+};
+$('stop').onclick = () => { $('engine').value === 'native' ? stopNative() : stopWhisper(); };
+
+renderCompat();
+onEngineChange();
+renderRuns();
+log(`Prêt — ${browser}`);
+</script>
+</body>
+</html>
